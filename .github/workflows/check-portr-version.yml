@@ -16,23 +16,40 @@ jobs:
 
       - name: Get Latest Portr Release
         id: portr-version
+        shell: bash
         run: |
-          LATEST_VERSION=$(curl -s https://api.github.com/repos/amalshaji/portr/releases/latest | jq -r .tag_name)
-          echo "latest_version=$LATEST_VERSION" >> "$GITHUB_OUTPUT"
-          echo "Latest version: $LATEST_VERSION"
+          set -euo pipefail
+          latest_version=$(curl -fsSL https://api.github.com/repos/amalshaji/portr/releases/latest | jq -er .tag_name)
+          if [[ ! "$latest_version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "Unexpected Portr version tag: $latest_version" >&2
+            exit 1
+          fi
+
+          zip_url="https://github.com/amalshaji/portr/releases/download/${latest_version}/portr_${latest_version}_Linux_x86_64.zip"
+          latest_sha256=$(curl -fsSL "$zip_url" | sha256sum | cut -d' ' -f1)
+
+          echo "latest_version=$latest_version" >> "$GITHUB_OUTPUT"
+          echo "latest_sha256=$latest_sha256" >> "$GITHUB_OUTPUT"
+          echo "Latest version: $latest_version"
+          echo "Latest sha256: $latest_sha256"
 
       - name: Update Dockerfile
         id: update-dockerfile
+        shell: bash
         run: |
-          CURRENT_VERSION=$(grep -o 'v[0-9]\+\.[0-9]\+\.[0-9]\+-beta' Dockerfile)
-          LATEST_VERSION=${{ steps.portr-version.outputs.latest_version }}
-          
-          if [ "$CURRENT_VERSION" != "$LATEST_VERSION" ]; then
-            echo "Updating from $CURRENT_VERSION to $LATEST_VERSION"
-            sed -i "s/$CURRENT_VERSION/$LATEST_VERSION/g" Dockerfile
+          set -euo pipefail
+          current_version=$(grep -m1 -oE 'PORTR_VERSION=[[:alnum:]._-]+' Dockerfile | cut -d= -f2)
+          current_sha256=$(grep -m1 -oE 'PORTR_SHA256=[a-f0-9]{64}' Dockerfile | cut -d= -f2)
+          latest_version='${{ steps.portr-version.outputs.latest_version }}'
+          latest_sha256='${{ steps.portr-version.outputs.latest_sha256 }}'
+
+          if [[ "$current_version" != "$latest_version" || "$current_sha256" != "$latest_sha256" ]]; then
+            echo "Updating from $current_version/$current_sha256 to $latest_version/$latest_sha256"
+            sed -i -E "s/PORTR_VERSION=[[:alnum:]._-]+/PORTR_VERSION=$latest_version/" Dockerfile
+            sed -i -E "s/PORTR_SHA256=[a-f0-9]{64}/PORTR_SHA256=$latest_sha256/" Dockerfile
             echo "updated=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Already using latest version"
+            echo "Already using latest version and checksum"
             echo "updated=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -43,4 +60,4 @@ jobs:
           git config --local user.name "github-actions[bot]"
           git add Dockerfile
           git commit -m "chore: update Portr to ${{ steps.portr-version.outputs.latest_version }}"
-          git push 
+          git push
